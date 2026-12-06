@@ -109,11 +109,36 @@ jobs:
       # onnxruntime's CUDA provider ships without the CUDA libraries it links, so
       # the GPU path only works where a matching CUDA is already on PATH. Adds
       # ~1.3 GB, hence off unless the LIVEPOSE_BUNDLE_CUDA repository variable is
-      # set to 1. See scripts/bundle-cuda-windows.sh.
-      - name: Bundle the CUDA runtime (basic)
-        if: matrix.platform == 'windows' && vars.LIVEPOSE_BUNDLE_CUDA == '1'
+      # set to 1. See scripts/bundle-cuda-windows.sh and bundle-cuda-linux.sh.
+      # The Linux script stages koaia's version-matched GPU runtime (repository
+      # variable LIVEPOSE_CUDA_RUNTIME, else KOAIA_GPU_RUNTIME: a directory or an
+      # archive of one on the builder) and repacks the AppImage, so it also needs
+      # appimagetool; fetch it only when the builder has none.
+      - name: Provide appimagetool
+        if: matrix.platform == 'linux-x86_64' && vars.LIVEPOSE_BUNDLE_CUDA == '1'
         shell: bash
-        run: ./scripts/bundle-cuda-windows.sh packages/LivePose-windows.zip
+        run: |
+          if command -v appimagetool >/dev/null; then exit 0; fi
+          url=https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" "$url"
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          echo "APPIMAGETOOL=$RUNNER_TEMP/appimagetool" >> "$GITHUB_ENV"
+
+      - name: Bundle the CUDA runtime (basic)
+        if: (matrix.platform == 'windows' || matrix.platform == 'linux-x86_64') && vars.LIVEPOSE_BUNDLE_CUDA == '1'
+        shell: bash
+        env:
+          LIVEPOSE_CUDA_RUNTIME: ${{ vars.LIVEPOSE_CUDA_RUNTIME || vars.KOAIA_GPU_RUNTIME }}
+        run: |
+          if [ "${{ matrix.platform }}" = windows ]; then
+            ./scripts/bundle-cuda-windows.sh packages/LivePose-windows.zip
+          else
+            if [ -z "${LIVEPOSE_CUDA_RUNTIME}" ]; then
+              echo "::error::LIVEPOSE_BUNDLE_CUDA=1 but neither LIVEPOSE_CUDA_RUNTIME nor KOAIA_GPU_RUNTIME is set, so the Linux package would ship without the CUDA runtime."
+              exit 1
+            fi
+            for a in packages/*linux*.AppImage; do ./scripts/bundle-cuda-linux.sh "$a"; done
+          fi
 
       - name: Upload packages (basic)
         uses: actions/upload-artifact@v7
@@ -147,9 +172,20 @@ jobs:
           macos-notarize-password: ${{ secrets.MAC_NOTARIZE_PASSWORD }}
 
       - name: Bundle the CUDA runtime (pro)
-        if: matrix.platform == 'windows' && vars.LIVEPOSE_BUNDLE_CUDA == '1'
+        if: (matrix.platform == 'windows' || matrix.platform == 'linux-x86_64') && vars.LIVEPOSE_BUNDLE_CUDA == '1'
         shell: bash
-        run: ./scripts/bundle-cuda-windows.sh packages-pro/LivePose-Pro-windows.zip
+        env:
+          LIVEPOSE_CUDA_RUNTIME: ${{ vars.LIVEPOSE_CUDA_RUNTIME || vars.KOAIA_GPU_RUNTIME }}
+        run: |
+          if [ "${{ matrix.platform }}" = windows ]; then
+            ./scripts/bundle-cuda-windows.sh packages-pro/LivePose-Pro-windows.zip
+          else
+            if [ -z "${LIVEPOSE_CUDA_RUNTIME}" ]; then
+              echo "::error::LIVEPOSE_BUNDLE_CUDA=1 but neither LIVEPOSE_CUDA_RUNTIME nor KOAIA_GPU_RUNTIME is set, so the Linux package would ship without the CUDA runtime."
+              exit 1
+            fi
+            for a in packages-pro/*linux*.AppImage; do ./scripts/bundle-cuda-linux.sh "$a"; done
+          fi
 
       - name: Upload packages (pro)
         uses: actions/upload-artifact@v7
