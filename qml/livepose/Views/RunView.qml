@@ -34,7 +34,16 @@ Pane {
     property bool isPaused: false
     property bool oscReady: false
     property bool pendingRestart: false
-    
+
+    // score closes a capture device asynchronously: removing the "Input" device
+    // only flags the camera, and the render thread closes it once nothing
+    // renders from it any more. A camera is exclusive, so a pipeline started in
+    // that window fails to open it ("Device or resource busy") and runs with a
+    // blank preview, while the next start succeeds because the failed run held
+    // nothing. Starts closer than this to the last release are deferred.
+    readonly property int inputReleaseDelay: 500
+    property double inputReleasedAt: 0
+
     property bool showModelError: false
     property bool showInputError: false
     property bool showModelFileError: false
@@ -68,6 +77,7 @@ Pane {
         if (!inputReady) return deviceBackend
             ? "Please select an input source" : "Please select a video file"
         if (isRunning) return (isPaused ? "Paused: " : "Running: ") + currentProcess.scenarioLabel
+        if (isStarting) return "Starting: " + currentProcess.scenarioLabel
         return "Ready: " + currentProcess.scenarioLabel
     }
 
@@ -533,6 +543,13 @@ Pane {
         if (isStarting || isRunning) return;
         isStarting = true;
 
+        var wait = inputReleaseDelay - (Date.now() - inputReleasedAt)
+        if (deviceBackend && wait > 0) {
+            deferredStart.interval = wait
+            deferredStart.restart()
+            return
+        }
+
         Score.startMacro()
 
         var proc = Score.createProcess(Score.rootInterval(), "Pose Detector", "")
@@ -626,10 +643,12 @@ Pane {
 
     function stopCurrentProcess() {
         var modelName = currentProcess ? currentProcess.scenarioLabel : "unknown"
+        deferredStart.stop();
         Score.stop();
         Score.startMacro();
         try { Score.removeDevice("MyOSC"); } catch(e) {}
         try { Score.removeDevice("Input"); } catch(e) {}
+        inputReleasedAt = Date.now();
         try { if (pose_Detector.process_object) Score.remove(pose_Detector.process_object) } catch(e) {}
         try { if (preview_mapper.process_object) Score.remove(preview_mapper.process_object) } catch(e) {}
         try { if (video_in.process_object) Score.remove(video_in.process_object) } catch(e) {}
@@ -648,6 +667,16 @@ Pane {
             Qt.callLater(function() {
                 if (validateBeforeStart()) startTriggeredScenario()
             })
+        }
+    }
+
+    // Runs a start that startTriggeredScenario deferred until the previous
+    // camera is released; settings changed meanwhile are picked up then.
+    Timer {
+        id: deferredStart
+        onTriggered: {
+            runView.isStarting = false
+            if (runView.validateBeforeStart()) runView.startTriggeredScenario()
         }
     }
 
